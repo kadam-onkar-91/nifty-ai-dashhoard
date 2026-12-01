@@ -1907,26 +1907,12 @@ def _rss_titles(query, limit=10):
     return [e.get("title", "") for e in feed.entries[:limit]]
 
 
-def _titles_or_raise(*queries):
-    """v69: first query that returns headlines wins.  No headlines at all RAISES, so safe_io does not keep a fake 'UNAVAILABLE' as a good answer
-    for 5 minutes (that is why 'News: data nahi' / 'Bank news' stayed empty) -- the next refresh simply tries again."""
-    last = None
-    for q in queries:
-        try:
-            t = _rss_titles(q, limit=10)
-            if t:
-                return t
-        except Exception as exc:
-            last = exc
-    raise RuntimeError(f"no headlines ({last})" if last else "no headlines")
-
-
 def fetch_bank_news():
-    return _titles_or_raise("Bank Nifty banking stocks India RBI HDFC ICICI SBI", "Bank Nifty today", "Indian banks stocks news")
+    return _rss_titles("Bank Nifty banking stocks India RBI HDFC ICICI SBI", limit=10)
 
 
 def fetch_nifty_news():
-    return _titles_or_raise("NIFTY 50 NSE India stock market index news", "Nifty Sensex today market", "Indian stock market news today")
+    return _rss_titles("NIFTY 50 NSE India stock market index news", limit=10)
 
 
 def bank_news_result():
@@ -2008,13 +1994,9 @@ def fetch_bank_fundamentals():
 def gather_outside(safe_io):
     """Outside data, never blocking the page for long: (bank_fund dict, bank_news dict|None, nifty_news dict|None).
     safe_io.guarded keeps the last good value and finishes slow fetches in the background."""
-    # v69: the three fetches start AT THE SAME TIME (before: 2 s + 3 s + 3 s one after the other = up to 8 s of waiting every refresh), 4 s cap in total.
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        f_fund = ex.submit(safe_io.guarded, "consensus_bank_fund", fetch_bank_fundamentals, timeout=4, ttl=BANK_FUND_TTL, default={})
-        f_bn = ex.submit(safe_io.guarded, "consensus_bank_news", bank_news_result, timeout=4, ttl=300, default=None)
-        f_nn = ex.submit(safe_io.guarded, "consensus_nifty_news", nifty_news_result, timeout=4, ttl=300, default=None)
-        bank_fund, bank_news, nifty_news = f_fund.result(), f_bn.result(), f_nn.result()
+    bank_fund = safe_io.guarded("consensus_bank_fund", fetch_bank_fundamentals, timeout=2, ttl=BANK_FUND_TTL, default={})
+    bank_news = safe_io.guarded("consensus_bank_news", bank_news_result, timeout=3, ttl=300, default=None)
+    nifty_news = safe_io.guarded("consensus_nifty_news", nifty_news_result, timeout=3, ttl=300, default=None)
     return (bank_fund or {}), bank_news, nifty_news
 
 
@@ -2086,7 +2068,7 @@ def _build(c):
     c = dict(c)
     c["index_corr"] = [r for r in (c.get("index_corr") if isinstance(c.get("index_corr"), (list, tuple)) else []) if isinstance(r, dict)]
     for k in ("ai_analysis", "strategy_result", "ml_results", "level_prediction", "sr_context", "regime", "mtf", "orb", "candle", "order_flow",
-              "pcr_vel", "global_research", "bank_fund", "bank_news", "nifty_news", "stock_news", "stock_fund"):
+              "pcr_vel", "global_research", "bank_fund", "bank_news", "nifty_news"):
         if not isinstance(c.get(k), dict):
             c[k] = None
     B = _Board()
@@ -2426,14 +2408,6 @@ def _build(c):
     n50 = c.get("nifty_news") or {"label": "UNAVAILABLE"}
     B.add(G, "Nifty-50 headlines", _lean(n50.get("label")) if n50.get("label") != "UNAVAILABLE" else None,
           f"{n50.get('pos', 0)} +ve / {n50.get('neg', 0)} -ve of {n50.get('n', 0)}", 1.0)
-    # v69: on a STOCK page the news line must be that stock's own headlines (not only the Nifty ones)
-    _sn = c.get("stock_news")
-    n_line = n50
-    if _sn is not None:
-        B.add(G, "Stock headlines", _lean(_sn.get("label")) if _sn.get("label") != "UNAVAILABLE" else None,
-              f"{_sn.get('pos', 0)} +ve / {_sn.get('neg', 0)} -ve of {_sn.get('n', 0)}", 1.5)
-        if _sn.get("label") != "UNAVAILABLE":
-            n_line = _sn
 
     # ------------------------------------------------------------- FUNDAMENTALS
     G = "Fundamentals"
@@ -2442,15 +2416,7 @@ def _build(c):
         fb = c.get("n50_fund_bias")
         v = _lean(fb)
         return (None, "refresh nahi hua") if v is None else (v, f"Nifty-50 growth/ROE {fb}")
-
-    def f_stock_fund():
-        sf = c.get("stock_fund") or {}
-        v = _lean(sf.get("label"))
-        return (None, "stock ke fundamentals abhi nahi mile") if v is None else (v, str(sf.get("text") or sf.get("label"))[:90])
-    if c.get("stock_fund") is not None:
-        B.safe(G, "Stock fundamentals", f_stock_fund, w=1.2)       # v69: stock page -> the stock's OWN fundamentals
-    else:
-        B.safe(G, "Nifty-50 fundamentals", f_n50_fund)
+    B.safe(G, "Nifty-50 fundamentals", f_n50_fund)
 
     # ------------------------------------------------------------- MODELS
     G = "Models"
@@ -2482,7 +2448,7 @@ def _build(c):
         return (sig if sig in (-1, 1) else 0), (f"confidence {conf:.0f}%" if conf is not None else "")
     B.safe(G, "ML model (walk-forward)", f_ml)
 
-    return _summarise(B.rows, c, bank_move, bank_fund, bank_news, n_line, bn_chg, nifty_chg, px, atr)
+    return _summarise(B.rows, c, bank_move, bank_fund, bank_news, n50, bn_chg, nifty_chg, px, atr)
 
 
 # ----------------------------------------------------------------------------------------------------------------------------------

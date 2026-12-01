@@ -2569,10 +2569,6 @@ def _post_stream(post, url, key, body, first_byte_s, t_end):
         if r.status_code != 200:
             return r.status_code, ""
         parts = []
-        try:
-            r.encoding = "utf-8"          # v69: SSE has no charset header -> requests assumed latin-1 and emoji / dashes came out as "ðŸŸ¡", "â€"" garbage
-        except Exception:
-            pass
         for raw in r.iter_lines(decode_unicode=True):
             if time.time() > t_end:
                 raise TimeoutError("deadline while streaming")
@@ -3228,24 +3224,6 @@ Do not provide guaranteed outcomes.
         logger.exception("Automatic trade research failed; deterministic engine continues")
         return {}
 
-def _fix_mojibake(text):
-    """UTF-8 text that was decoded as latin-1/cp1252 ("ðŸŸ¡", "â€"", "âˆ'") is repaired; clean text is returned unchanged."""
-    try:
-        t = str(text)
-        if not any(ch in t for ch in ("â", "ð", "Ã", "Â")):
-            return t
-        for enc in ("latin-1", "cp1252"):
-            try:
-                fixed = t.encode(enc).decode("utf-8")
-                if fixed:
-                    return fixed
-            except Exception:
-                continue
-        return t
-    except Exception:
-        return text
-
-
 def render_ai_chat(gemini_api_keys, dashboard_context: dict):
     """Renders a chat box at the point it's called. Every turn re-sends the
     CURRENT live dashboard_context (so answers always reflect this run's
@@ -3302,17 +3280,9 @@ def render_ai_chat(gemini_api_keys, dashboard_context: dict):
     if "dashboard_chat_history" not in st.session_state:
         st.session_state.dashboard_chat_history = []
 
-    _hist = st.session_state.dashboard_chat_history
-    _last_q = ""
-    for msg in _hist:
+    for msg in st.session_state.dashboard_chat_history:
         with st.chat_message(msg["role"]):
-            if msg["role"] == "user":
-                _last_q = str(msg["content"]).strip().replace("\n", " ")
-                st.markdown(msg["content"])
-            else:
-                # v69: long research answers sit in a ONE-LINE collapsed expander (click to read / click again to hide)
-                with st.expander("🔎 Jawab / research kholo (" + (_last_q[:60] + ("..." if len(_last_q) > 60 else "")) + ")", expanded=False):
-                    st.markdown(_fix_mojibake(msg["content"]))
+            st.markdown(msg["content"])
 
     uploaded_img = st.file_uploader(
         "Optional: chat/chart ka screenshot upload karo",
@@ -3407,10 +3377,7 @@ def render_ai_chat(gemini_api_keys, dashboard_context: dict):
                 logger.exception("Broad exception caught; fallback path executed")
                 answer = f"⚠️ AI se jawab nahi mil paya: {type(e).__name__}: {str(e)[:200]}"
 
-            answer = _fix_mojibake(answer)
-            _q1 = str(user_q).strip().replace("\n", " ")
-            with st.expander("🔎 Jawab / research (" + (_q1[:60] + ("..." if len(_q1) > 60 else "")) + ") -- band karne ke liye is line par click karo", expanded=True):
-                st.markdown(answer)
+            st.markdown(answer)
             st.session_state.dashboard_chat_history.append({"role": "assistant", "content": answer})
 
             if HAS_TTS:
