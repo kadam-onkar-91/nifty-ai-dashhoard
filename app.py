@@ -1,3 +1,9 @@
+import os as _os
+# v69: Streamlit Cloud gives this app a small CPU share, but numpy / scikit-learn / OpenMP start one worker thread per CORE OF THE BIG HOST.
+# Those threads fight each other and the app's own threads for the tiny share -> every heavy step ran several times slower in the logs.
+# One BLAS/OpenMP thread each is the fast setting there (set a value yourself in the app secrets/env to override).  Must be set BEFORE numpy loads.
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+    _os.environ.setdefault(_v, "1")
 import bundle_loader  # noqa: F401  (registers the bundled modules; must stay the first import)
 from app_logging import get_logger
 logger = get_logger(__name__)
@@ -433,8 +439,15 @@ def _live_dashboard_body():
             default=([], "Bank Nifty / Sensex data timed out (retrying in background)."))
 
         _sp.step("Global news + markets")
-        df_global_sentiment, top_headline = global_news.get_global_market_sentiment()
-        df_global_markets = global_markets.get_global_market_indices()
+        # v69: these two used to run one after the other and WITHOUT a time limit (up to 23 s in the log).  Now both run at the same time,
+        # each capped at 12 s (last good value is shown while a slow one finishes in the background) and they share the cache with the stock pages.
+        from concurrent.futures import ThreadPoolExecutor as _GlobPool
+        with _GlobPool(max_workers=2) as _gx:
+            _gf_news = _gx.submit(safe_io.guarded, "global_news", global_news.get_global_market_sentiment, timeout=12, ttl=120,
+                                  default=(pd.DataFrame(columns=["Region / Country", "Positive News", "Negative News", "Net Sentiment"]),
+                                           "Global headline abhi load ho rahi hai..."))
+            df_global_markets = safe_io.guarded("global_markets", global_markets.get_global_market_indices, timeout=12, ttl=20, default=pd.DataFrame())
+            df_global_sentiment, top_headline = _gf_news.result()
         global_sentiment_score, avg_market_change = global_markets.get_global_market_summary(df_global_markets)
         st.session_state["_last_global_avg_change"] = avg_market_change
         st.session_state["_last_sentiment_score"] = global_sentiment_score
@@ -2204,10 +2217,24 @@ def _live_dashboard_body():
         with st.expander("🌐 Global Market Sentiment & Regional Live News", expanded=False):
             st.info(f"**⚡ World's Strongest News Highlight (Live Today):**\n\n*{top_headline}*")
             try:
-                st.dataframe(df_global_sentiment.style.background_gradient(subset=['Positive News', 'Negative News'], cmap='Blues'), width="stretch")
+                _ns_lbl, _ns_net, _ns_p, _ns_n = global_news.get_news_sentiment_summary(df_global_sentiment)
+                _nc1, _nc2 = st.columns(2)
+                _nc1.metric(label="🎯 Automatic News Sentiment Score", value=_ns_lbl)
+                _nc2.metric(label="📰 Net News Sentiment (%)", value=f"{_ns_net:+.1f}%", help=f"{_ns_p} positive vs {_ns_n} negative headlines (India weighted highest)")
             except Exception:
-                logger.exception("Broad exception caught; fallback path executed")
-                st.dataframe(df_global_sentiment, width="stretch")
+                logger.warning("news sentiment score failed", exc_info=False)
+            try:
+                # v69: 'N/A' strings in the count columns crashed the styler + Arrow conversion on EVERY refresh (log spam + slow) -> make them numbers
+                _dfg = df_global_sentiment.copy()
+                for _c in ('Positive News', 'Negative News'):
+                    if _c in _dfg.columns:
+                        _dfg[_c] = pd.to_numeric(_dfg[_c], errors='coerce')
+                st.dataframe(_dfg, width="stretch",
+                             column_config={_c: st.column_config.ProgressColumn(_c, min_value=0, max_value=max(float(_dfg[_c].max() or 1), 1.0), format="%d")
+                                            for _c in ('Positive News', 'Negative News') if _c in _dfg.columns})
+            except Exception:
+                logger.warning("global sentiment table fallback", exc_info=False)
+                st.dataframe(df_global_sentiment.astype(str), width="stretch")
 
         st.markdown("<br>", unsafe_allow_html=True)
         with st.expander("🌍 Global Major Stock Markets & Macro Live Tracker", expanded=False):

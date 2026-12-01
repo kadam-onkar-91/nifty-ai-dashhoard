@@ -1851,6 +1851,48 @@ def get_global_market_sentiment():
             _df, _top = _GN_CACHE["value"]
             return _df.copy(), _top
     return df_sentiment, top_headline
+# v70: one-line verdict for the NEWS table (same style as the global markets score: Strong Bullish / Mild Bullish / Neutral / Mild Bearish / Strong Bearish).
+# Each region's positive/negative headline counts are weighted (India counts most, then US, then the rest) -> net = (P - N) / (P + N) in [-1, +1].
+_NEWS_REGION_WEIGHT = {"india": 2.0, "united states": 1.5, "us": 1.5, "china": 1.2, "middle east": 1.2}
+
+
+def get_news_sentiment_summary(df_sent):
+    """Returns (label, net_pct, pos, neg).  Never raises; empty / unusable table -> ("Neutral / Sideways", 0.0, 0, 0)."""
+    neutral = ("\U0001F7E1 Neutral / Sideways", 0.0, 0, 0)
+    try:
+        if df_sent is None or len(df_sent) == 0 or "Positive News" not in df_sent.columns:
+            return neutral
+        pos = neg = 0.0
+        raw_pos = raw_neg = 0
+        for _, r in df_sent.iterrows():
+            try:
+                p = float(r.get("Positive News")); n = float(r.get("Negative News"))
+            except Exception:
+                continue
+            if p != p or n != n:        # NaN ("N/A" rows)
+                continue
+            name = str(r.get("Region / Country", "")).lower()
+            w = next((v for k, v in _NEWS_REGION_WEIGHT.items() if k in name), 1.0)
+            pos += w * p; neg += w * n; raw_pos += int(p); raw_neg += int(n)
+        tot = pos + neg
+        if tot <= 0:
+            return neutral
+        net = (pos - neg) / tot
+        if net >= 0.5:
+            label = "\U0001F680 Strong Bullish"
+        elif net >= 0.15:
+            label = "\U0001F7E2 Mild Bullish"
+        elif net <= -0.5:
+            label = "\U0001F6A8 Strong Bearish"
+        elif net <= -0.15:
+            label = "\U0001F534 Mild Bearish"
+        else:
+            label = "\U0001F7E1 Neutral / Sideways"
+        return label, round(100.0 * net, 1), raw_pos, raw_neg
+    except Exception:
+        logger.exception("news sentiment summary failed (ignored)")
+        return neutral
+
 # @@END global_news
 # @@MODULE global_research
 """Structured global-to-NIFTY research layer.

@@ -3866,3 +3866,188 @@ class TestV66StockStopScale(unittest.TestCase):
         fam = self._fam()
         self.assertEqual([m for m in fam.misses if "sl_distance" in m], [])        # the text patch still finds the ATR stop line
 # @@END tests_v66_best_events
+
+# @@MODULE tests_v69_fixes
+import unittest
+import numpy as np
+import pandas as pd
+import support_resistance
+import consensus_engine
+import safe_io
+
+
+def _df(price0, drift, n=60, step=0.01, seed=3):
+    rng = np.random.default_rng(seed)
+    idx = pd.date_range("2026-12-01 09:15", periods=n, freq="5min", tz="Asia/Kolkata")
+    close = price0 + np.cumsum(np.full(n, drift) + rng.normal(0, step, n))
+    open_ = np.r_[close[0], close[:-1]]
+    high = np.maximum(open_, close) + abs(rng.normal(0, step, n))
+    low = np.minimum(open_, close) - abs(rng.normal(0, step, n))
+    return pd.DataFrame({"Open": open_, "High": high, "Low": low, "Close": close, "Volume": rng.integers(1000, 5000, n).astype(float)}, index=idx)
+
+
+class TestV69EarlyWarningBrokenLevel(unittest.TestCase):
+    def test_broken_support_is_never_shown_as_approaching_support(self):
+        # Rs 14 stock fell THROUGH the locked support 14.24 and trades at ~14.17: it must not be "Approaching Support 14.24, -0.07 away"
+        df = _df(14.6, -0.007)
+        live = float(df["Close"].iloc[-1])
+        locked = round(live + 0.07, 2)
+        out = support_resistance.predict_level_reaction(df, live, 0.075, locked_support=locked)
+        self.assertTrue(out["nearest_support"] is None or out["nearest_support"] <= live)
+        if out.get("status") == "APPROACHING_LEVEL":
+            self.assertGreaterEqual(out["distance_pts"], 0.0)
+            if out["approaching"] == "support":
+                self.assertLessEqual(out["level_price"], live)
+
+    def test_broken_support_becomes_resistance_to_retest(self):
+        df = _df(14.6, -0.007)
+        live = float(df["Close"].iloc[-1])
+        locked = round(live + 0.07, 2)
+        out = support_resistance.predict_level_reaction(df, live, 0.075, locked_support=locked)
+        self.assertIsNotNone(out["nearest_resistance"])
+        self.assertGreater(out["nearest_resistance"], live)
+        self.assertAlmostEqual(out["nearest_resistance"], min(out["nearest_resistance"], locked), places=2)   # the broken level (or a nearer one)
+
+    def test_intact_support_stays_locked(self):
+        df = _df(14.2, 0.0)
+        live = float(df["Close"].iloc[-1])
+        locked = round(live - 0.05, 2)
+        out = support_resistance.predict_level_reaction(df, live, 0.075, locked_support=locked)
+        self.assertEqual(out["nearest_support"], locked)
+
+    def test_flat_two_point_buffer_is_gone_for_cheap_stocks(self):
+        df = _df(14.6, -0.01)
+        self.assertTrue(support_resistance._confirmed_level_break(df, float(df["Close"].iloc[-1]) + 0.2, "support", 0.075))
+
+    def test_nifty_buffer_unchanged_in_size(self):
+        df = _df(25800.0, -3.0, step=2.0)
+        lvl = float(df["Close"].iloc[-1]) + 1.0                 # only 1 point through the level: still a wick-sized move, not a confirmed break
+        self.assertFalse(support_resistance._confirmed_level_break(df, lvl, "support", 15.0))
+
+
+class TestV69StockConsensusData(unittest.TestCase):
+    def _base(self, **kw):
+        df = _df(14.2, 0.0)
+        d = dict(live_price=float(df["Close"].iloc[-1]), atr=0.075, df=df)
+        d.update(kw)
+        return consensus_engine.build(d)
+
+    def test_stock_news_and_fundamentals_get_their_own_rows(self):
+        c = self._base(stock_news={"label": "BULLISH", "pos": 3, "neg": 0, "n": 4, "headline": "PC Jeweller wins big order", "headlines": []},
+                       stock_fund={"label": "BEARISH", "text": "P/E -3 , ROE 2%"})
+        rows = {r["name"]: r for r in c["factors"]}
+        self.assertEqual(rows["Stock headlines"]["vote"], 1)
+        self.assertEqual(rows["Stock fundamentals"]["vote"], -1)
+        self.assertNotIn("Nifty-50 fundamentals", rows)
+        self.assertIn("PC Jeweller", c["line2"])                  # the top News line now talks about the stock's own news
+
+    def test_no_stock_data_means_no_vote_not_a_fake_one(self):
+        c = self._base(stock_news={"label": "UNAVAILABLE", "pos": 0, "neg": 0, "n": 0}, stock_fund={"label": "UNAVAILABLE", "text": ""})
+        rows = {r["name"]: r for r in c["factors"]}
+        self.assertIsNone(rows["Stock headlines"]["vote"])
+        self.assertIsNone(rows["Stock fundamentals"]["vote"])
+
+    def test_bank_block_gets_votes_when_bank_data_is_passed(self):
+        fund = {s: {"label": "STRONG", "score": 3, "notes": []} for s in consensus_engine.BANKS}
+        c = self._base(bank_fund=fund, bank_news={"label": "BULLISH", "pos": 4, "neg": 1, "n": 6, "headline": "Banks rally", "headlines": []})
+        rows = {r["name"]: r for r in c["factors"]}
+        self.assertEqual(rows["Bank fundamentals"]["vote"], 1)
+        self.assertEqual(rows["Bank news"]["vote"], 1)
+
+    def test_empty_rss_is_an_error_not_a_cached_unavailable(self):
+        orig = consensus_engine._rss_titles
+        try:
+            consensus_engine._rss_titles = lambda q, limit=10: []
+            with self.assertRaises(RuntimeError):
+                consensus_engine.nifty_news_result()
+            consensus_engine._rss_titles = lambda q, limit=10: ["Nifty surges to record high"] if "Sensex" in q else []
+            self.assertEqual(consensus_engine.nifty_news_result()["label"], "BULLISH")       # 2nd query is the fallback
+        finally:
+            consensus_engine._rss_titles = orig
+
+
+class TestV69SafeIoPeek(unittest.TestCase):
+    def test_peek_returns_last_good_value_without_running_anything(self):
+        self.assertIsNone(safe_io.peek("v69_nothing_here"))
+        self.assertEqual(safe_io.peek("v69_nothing_here", 5), 5)
+        safe_io.guarded("v69_peek_key", lambda: 42, timeout=5)
+        self.assertEqual(safe_io.peek("v69_peek_key"), 42)
+
+    def test_gather_outside_runs_in_parallel(self):
+        import time as _t
+        orig = (consensus_engine.fetch_bank_fundamentals, consensus_engine.bank_news_result, consensus_engine.nifty_news_result)
+        try:
+            def slow(v):
+                def f():
+                    _t.sleep(1.0)
+                    return v
+                return f
+            consensus_engine.fetch_bank_fundamentals = slow({"HDFCBANK": {"label": "OK"}})
+            consensus_engine.bank_news_result = slow({"label": "NEUTRAL"})
+            consensus_engine.nifty_news_result = slow({"label": "NEUTRAL"})
+            t0 = _t.time()
+            bf, bn, nn = consensus_engine.gather_outside(safe_io)
+            self.assertLess(_t.time() - t0, 2.2)                   # 3 x 1 s one after the other would be 3 s
+            self.assertEqual(nn, {"label": "NEUTRAL"})
+        finally:
+            consensus_engine.fetch_bank_fundamentals, consensus_engine.bank_news_result, consensus_engine.nifty_news_result = orig
+# @@END tests_v69_fixes
+# @@MODULE tests_v70_stock_lane
+"""v70: news sentiment verdict + per-stock learning lane / gate tuner (stock copy only; Nifty untouched)."""
+import os
+import tempfile
+import unittest
+from datetime import datetime
+
+import pandas as pd
+
+
+class NewsSentimentTests(unittest.TestCase):
+    def test_labels(self):
+        import sys
+        import types
+        try:
+            import feedparser  # noqa: F401
+        except Exception:                      # dev box without the package: the summary function does not need it
+            sys.modules["feedparser"] = types.ModuleType("feedparser")
+        import global_news as gn
+        df = pd.DataFrame({"Region / Country": ["IN India", "US United States (US)", "CN China"], "Positive News": [3, 2, 1], "Negative News": [0, 0, 0]})
+        self.assertIn("Strong Bullish", gn.get_news_sentiment_summary(df)[0])
+        df = pd.DataFrame({"Region / Country": ["IN India", "EU Eurozone"], "Positive News": [0, 0], "Negative News": [2, 3]})
+        self.assertIn("Strong Bearish", gn.get_news_sentiment_summary(df)[0])
+        df = pd.DataFrame({"Region / Country": ["IN India", "EU Eurozone"], "Positive News": [1, 1], "Negative News": [1, 1]})
+        self.assertIn("Neutral", gn.get_news_sentiment_summary(df)[0])
+        self.assertIn("Neutral", gn.get_news_sentiment_summary(pd.DataFrame())[0])
+        df = pd.DataFrame({"Region / Country": ["IN India"], "Positive News": ["N/A"], "Negative News": ["N/A"]})
+        self.assertIn("Neutral", gn.get_news_sentiment_summary(df)[0])
+
+
+class StockLaneTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import stock_family
+        stock_family.ROOT = tempfile.mkdtemp()
+        cls.fam = stock_family.Family("LANETEST")
+
+    def test_patches_applied_nifty_untouched(self):
+        import ai_trade_decision as nifty_atd
+        self.assertEqual(self.fam.misses, [])
+        self.assertTrue(hasattr(self.fam.ai_trade_decision, "_stk_explore_ok"))
+        self.assertFalse(hasattr(nifty_atd, "_stk_explore_ok"))
+
+    def test_tuner_sets_stock_sized_constants(self):
+        self.fam.scale(100.0, 0.4)
+        a = self.fam.ai_trade_decision
+        self.assertEqual(a.EVIDENCE_MIN_N, 12)
+        self.assertEqual(a.DROUGHT_AFTER_MIN, 60)
+
+    def test_lane_sanity_floor_and_hours(self):
+        a = self.fam.ai_trade_decision
+        good = {"win_probability": 0.38, "expectancy_r": -0.05}
+        self.assertTrue(a._stk_explore_ok(good, datetime(2026, 12, 1, 11, 0))[0])
+        self.assertFalse(a._stk_explore_ok({"win_probability": 0.30, "expectancy_r": -0.05}, datetime(2026, 12, 1, 11, 0))[0])
+        self.assertFalse(a._stk_explore_ok({"win_probability": 0.40, "expectancy_r": -0.5}, datetime(2026, 12, 1, 11, 0))[0])
+        self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 9, 30))[0])
+        self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 14, 40))[0])
+        self.assertIsInstance(self.fam.gate_report(), list)
+# @@END tests_v70_stock_lane

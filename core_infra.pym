@@ -32,6 +32,16 @@ def _build_logger(name: str) -> logging.Logger:
     return logger
 
 
+# v69: the background worker threads (watchlist robot, safe_io jobs) printed "missing ScriptRunContext" ~100 times per hour into the Manage-app log.
+# It is harmless ("can be ignored in bare mode") but it buries the real errors -> only real errors from those loggers are shown now.
+for _noisy in ("streamlit.runtime.scriptrunner_utils.script_run_context", "streamlit.runtime.scriptrunner.script_run_context",
+               "streamlit.runtime.state.session_state_proxy"):
+    try:
+        logging.getLogger(_noisy).setLevel(logging.ERROR)
+    except Exception:
+        pass
+
+
 def get_logger(name: str) -> logging.Logger:
     return _build_logger(name)
 # @@END app_logging
@@ -132,6 +142,13 @@ def guarded(key, fn, *args, timeout=15.0, ttl=0.0, default=None, **kwargs):
     with _LOCK:
         st = _STATE[key]
         return st["value"] if st["has"] else default
+
+
+def peek(key, default=None):
+    """v69: the LAST GOOD value another page already fetched under `key` -- instantly, never starts a job and never waits."""
+    with _LOCK:
+        s = _STATE.get(key)
+        return s["value"] if (s is not None and s["has"]) else default
 
 
 def status(key):
