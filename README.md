@@ -1,4 +1,14 @@
 
+## v70 -- per-stock Gate Lab (watchlist stocks learn from THEIR OWN history)
+Problem (1 Dec screenshots): the 7 watchlist stocks had 0-3 resolved trades each, so their learning had nothing to stand on; the Nifty-tuned gates ("No strategy formed", "No positive edge (EV)") blocked almost everything and the few trades taken were not chosen by anything the stock had proven.
+- **New module `stock_gate_lab`** (stock engines only -- Nifty modules are not touched): once a day, in the background (one stock at a time, yields to the page), the stock's last ~20 days of 5-min candles are replayed bar by bar through the same strategy rules, with the stock's own ATR stop, 1.5R target, 12-bar time stop and trading costs.  Result: per strategy (and per time window) real win rate + average R on THIS stock.
+- **Strategy score**: a strategy proven on this stock gets up to +15 score points, a losing one up to -15 (small samples count less, half a standard error of doubt) -> the stock's own "No strategy formed" gate opens for what works there.
+- **Win chance**: the decision engine's win probability is blended with the strategy's replay win rate (weight grows with the sample, max 50 %) before the EV gate.  Proven edge passes; no edge stays blocked.
+- **Stock-only relief constants**: evidence relief starts at 15 resolved shadow trades (was 30), dry-spell relief after 60 min (was 120), the win-floor eases after 1 flat trading day (was 2).
+- **Storage**: two small tables (`gate_lab_edges`, `gate_lab_meta`) inside the stock's own `learning.db` -> mirrored/restored with the rest of the stock's learning (no new Supabase SQL needed).
+- **UI**: new expander "Stock ka apna Gate Lab" on every stock page (per-strategy win %, break-even %, avg R, best time window, verdict).
+- Tests: `tests_v70_gate_lab` (10 tests); full suite 346 OK.
+
 ## v64 -- watchlist speed + honest scheduling (from the live logs)
 Live logs showed: Nifty/stock refresh 130-416 s, only 3 of 7 watchlist stocks had finished even ONE run in 30 min, and Supabase `SSLEOFError` on every call.
 - **Supabase**: all Supabase calls now go through one shared session (`sb_http`) with short timeouts and a circuit breaker -- after 3 failures in a row Supabase is skipped for 60 s and the local database is used (callers already fall back), instead of every call waiting ~10 s ("AI trade decision: 100 s").  The watchlist panel warns while it is paused.
