@@ -1691,7 +1691,32 @@ def _run(ctx, state, gemini_keys, extra=None):
 
     # ---- 2.3 consensus engine ---------------------------------------------------------------------------------------------------------
     def _cons():
+        # v69: Bank / News / Fundamentals used to be EMPTY on every stock page ("data nahi") because only the Nifty page fed them.
+        # Bank + market news + bank fundamentals come from the same cached sources (instant after the first load), the breadth / Bank Nifty rows
+        # re-use what the Nifty page already fetched (peek = no waiting, no new request), and the stock's own news + fundamentals get their own rows.
+        try:
+            _bf, _bn, _nn = consensus_engine.gather_outside(safe_io)
+        except Exception:
+            _bf, _bn, _nn = {}, None, None
+        _hv = safe_io.peek("breadth_heavy") or (None,) * 6
+        _f50 = safe_io.peek("breadth_full50") or (None,) * 6
+        _bs = safe_io.peek("bank_sensex") or ([], "")
+        try:
+            from stock_news import news_sentiment as _news_sentiment
+            _sn = _news_sentiment(ctx.get("news"))
+        except Exception:
+            _sn = None
+        try:
+            import news_intel
+            _fv = news_intel.fundamentals_verdict(ctx.get("fundamentals") or {}, is_index=False)
+            _sf = {"label": {"POSITIVE": "BULLISH", "NEGATIVE": "BEARISH", "NEUTRAL": "NEUTRAL"}.get(_fv.get("verdict"), "UNAVAILABLE"),
+                   "text": ", ".join(f"{a} {b}" for a, b, _c in (_fv.get("points") or [])[:4])}
+        except Exception:
+            _sf = {"label": "UNAVAILABLE", "text": ""}
         c = consensus_engine.build(dict(
+            bank_fund=_bf, bank_news=_bn, nifty_news=_nn, stock_news=_sn, stock_fund=_sf,
+            df_full50=_f50[0], df_heavy=_hv[0], adv50=_f50[1], dec50=_f50[2],
+            index_corr=(_bs[0] if isinstance(_bs, (tuple, list)) and _bs else []), nifty_change_pct=safe_io.peek("nifty_change"),
             live_price=price, atr=atr, df=df, live_poc=ctx.get("poc"), cpr_pos=ctx.get("cpr_pos"), orb=ctx.get("orb"), candle=ctx.get("candle"),
             smc_event=ctx.get("smc_event"), mtf=ctx.get("mtf"), sr_context=ctx.get("sr_context"), level_prediction=ctx.get("level_prediction"),
             regime=ctx.get("regime"), current_pcr=(ctx.get("pcr") or None), oc=df_oc, oc_live=bool(ctx.get("has_option_chain")),
@@ -3318,7 +3343,11 @@ def _body(symbol, ai_engine, helpers):
     with st.expander("🌐 Global Market Sentiment & Regional Live News", expanded=False):
         st.info(f"**⚡ World's Strongest News Highlight (Live Today):**\n\n*{top_headline}*")
         try:
-            st.dataframe(df_sent.style.background_gradient(subset=["Positive News", "Negative News"], cmap="Blues"), width="stretch")
+            _dfs = df_sent.copy()                                       # v69: 'N/A' strings broke the styler + Arrow on every refresh
+            for _c in ("Positive News", "Negative News"):
+                if _c in _dfs.columns:
+                    _dfs[_c] = pd.to_numeric(_dfs[_c], errors="coerce")
+            st.dataframe(_dfs, width="stretch")
         except Exception:
             st.dataframe(df_sent, width="stretch")
     st.markdown("<br>", unsafe_allow_html=True)
