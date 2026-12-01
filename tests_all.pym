@@ -4050,4 +4050,41 @@ class StockLaneTests(unittest.TestCase):
         self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 9, 30))[0])
         self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 14, 40))[0])
         self.assertIsInstance(self.fam.gate_report(), list)
+class ScreenerExtrasTests(unittest.TestCase):
+    HTML = """<h1>IRB Infra</h1>
+    <ul id="top-ratios"><li class="flex"><span class="name">Market Cap</span><span class="nowrap value">Rs <span class="number">20,810</span> Cr.</span></li>
+    <li><span class="name">Current Price</span><span class="nowrap value">Rs <span class="number">34.5</span></span></li>
+    <li><span class="name">High / Low</span><span class="nowrap value">Rs <span class="number">62.1</span> / <span class="number">38.5</span></span></li>
+    <li><span class="name">Stock P/E</span><span class="nowrap value"><span class="number">18.8</span></span></li>
+    <li><span class="name">Book Value</span><span class="nowrap value">Rs <span class="number">35</span></span></li>
+    <li><span class="name">ROCE</span><span class="nowrap value"><span class="number">9.1</span> %</span></li>
+    <li><span class="name">ROE</span><span class="nowrap value"><span class="number">4.3</span> %</span></li></ul>
+    <a href="/market/IN07/" title="Broad Sector">Industrials</a><a href="/market/IN0707/" title="Sector">Construction</a><a href="/market/IN070701/" title="Industry">Civil Construction</a>
+    <section id="profit-loss"><table><thead><tr><th></th><th>Mar 2024</th><th>TTM</th></tr></thead><tbody>
+    <tr><td class="text">Sales&nbsp;+</td><td>7,000</td><td>8,000</td></tr><tr><td>Operating Profit</td><td>2,000</td><td>2,400</td></tr>
+    <tr><td>OPM %</td><td>29%</td><td>30%</td></tr><tr><td>Interest</td><td>800</td><td>800</td></tr><tr><td>Net Profit&nbsp;+</td><td>400</td><td>480</td></tr><tr><td>EPS in Rs</td><td>0.7</td><td>0.8</td></tr></tbody></table></section>
+    <section id="balance-sheet"><table><thead><tr><th></th><th>Mar 2024</th></tr></thead><tbody>
+    <tr><td>Equity Capital</td><td>600</td></tr><tr><td>Reserves</td><td>5,400</td></tr><tr><td>Borrowings&nbsp;+</td><td>3,000</td></tr></tbody></table></section>
+    <section id="shareholding"><table><thead><tr><th></th><th>Sep 2024</th><th>Dec 2024</th></tr></thead><tbody>
+    <tr><td>Promoters&nbsp;+</td><td>34.1%</td><td>34.1%</td></tr><tr><td>FIIs&nbsp;+</td><td>10%</td><td>11%</td></tr></tbody></table></section>
+    <div class="pros"><ul><li>Good ROCE</li></ul></div><div class="cons"><ul><li>Low ROE</li><li>Debt rising</li></ul></div>"""
+
+    def test_extras(self):
+        import fundamentals_hub as fh
+        d = fh.parse_screener(self.HTML)
+        self.assertEqual(d["sector"], "Construction")
+        self.assertEqual(d["industry"], "Civil Construction")
+        self.assertAlmostEqual(d["profitMargins"], 0.06)            # 480 / 8000
+        self.assertAlmostEqual(d["operatingMargins"], 0.30)
+        self.assertAlmostEqual(d["debtToEquity"], 50.0)             # 3000 / 6000 -> percent
+        self.assertAlmostEqual(d["interestCoverage"], 3.0)
+        self.assertAlmostEqual(d["roce"], 0.091)
+        self.assertEqual((d["high52"], d["low52"]), (62.1, 38.5))
+        self.assertEqual(d["promoterHolding"], 34.1)
+        self.assertEqual(d["fiiHolding"], 11.0)
+        self.assertEqual(d["cons"], ["Low ROE", "Debt rising"])
+        self.assertTrue(d["annual"] and d["holding"])
+        self.assertEqual(fh.parse_screener(""), {})
+        self.assertIsNone(fh.parse_screener("<html>blocked</html>").get("profitMargins"))
+
 # @@END tests_v70_stock_lane

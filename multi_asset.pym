@@ -704,8 +704,8 @@ def _fundamentals(symbol, access_token=None, isin=None):
         }
     try:
         import fundamentals_hub
-        info = fundamentals_hub.get_info(symbol) or {}
-        keys = ['longName','sector','industry','marketCap','trailingPE','forwardPE','priceToBook','returnOnEquity','profitMargins','revenueGrowth','earningsGrowth','debtToEquity','dividendYield','beta','52WeekChange']
+        info = fundamentals_hub.get_info(symbol, need_extras=True) or {}      # v70: only the ONE selected stock needs the extra tables (Nifty-50 aggregate keeps the old fast path)
+        keys = ['longName','sector','industry','marketCap','trailingPE','forwardPE','priceToBook','returnOnEquity','profitMargins','revenueGrowth','earningsGrowth','debtToEquity','dividendYield','beta','52WeekChange','roce','bookValue','faceValue','currentPrice','high52','low52','operatingMargins','eps','interestCoverage','promoterHolding','fiiHolding','diiHolding','publicHolding','annual','quarterly','holding','pros','cons']
         out = {k: info.get(k) for k in keys}
         out.update({'symbol': symbol, 'source': (info.get('_source') or 'Yahoo Finance') + ' fallback', 'status': 'AVAILABLE' if any(v is not None for v in out.values()) else 'UNAVAILABLE'})
         return out

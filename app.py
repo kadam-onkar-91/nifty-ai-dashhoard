@@ -2320,14 +2320,32 @@ def _render_fundamentals_cards(f):
                 st.dataframe(pd.DataFrame(f["competitors"]), hide_index=True, width="stretch")
     else:
         # Fallback is still shown as clean cards, never raw JSON.
-        labels=[("longName","Company"),("sector","Sector"),("industry","Industry"),("marketCap","Market Cap"),("trailingPE","P/E"),("forwardPE","Forward P/E"),("priceToBook","P/B"),("returnOnEquity","ROE"),("profitMargins","Profit Margin"),("revenueGrowth","Revenue Growth"),("earningsGrowth","Earnings Growth"),("debtToEquity","Debt/Equity")]
+        labels=[("longName","Company"),("sector","Sector"),("industry","Industry"),("marketCap","Market Cap"),("trailingPE","P/E"),("forwardPE","Forward P/E"),("priceToBook","P/B"),("returnOnEquity","ROE"),
+                ("roce","ROCE"),("profitMargins","Net Profit Margin"),("operatingMargins","Operating Margin"),("revenueGrowth","Revenue Growth"),("earningsGrowth","Earnings Growth"),("debtToEquity","Debt/Equity (%)"),
+                ("interestCoverage","Interest Cover (x)"),("eps","EPS (Rs)"),("bookValue","Book Value (Rs)"),("dividendYield","Dividend Yield"),("high52","52W High"),("low52","52W Low"),
+                ("promoterHolding","Promoter Holding %"),("fiiHolding","FII Holding %"),("diiHolding","DII Holding %"),("publicHolding","Public Holding %")]
+        _pct = {"returnOnEquity","roce","profitMargins","operatingMargins","revenueGrowth","earningsGrowth","dividendYield"}
+        shown = [(k, l) for k, l in labels if f.get(k) is not None or k in ("sector","industry","marketCap","trailingPE","priceToBook","returnOnEquity","profitMargins","debtToEquity")]
         cols=st.columns(4)
-        for i,(k,label) in enumerate(labels):
-            val=f.get(k); text=_research_metric(val)
-            if k in {"returnOnEquity","profitMargins","revenueGrowth","earningsGrowth"} and val is not None:
-                try: text=f"{float(val)*100:.2f}%"
-                except Exception: pass
+        for i,(k,label) in enumerate(shown):
+            val=f.get(k)
+            if k == "sector" and val is None: val = f.get("industry")
+            text=_research_metric(val)
+            try:
+                if val is not None and k in _pct: text=f"{float(val)*100:.2f}%"
+                elif val is not None and k == "marketCap": text=f"₹{float(val)/1e7:,.0f} Cr"
+                elif val is not None and k in ("promoterHolding","fiiHolding","diiHolding","publicHolding"): text=f"{float(val):.2f}%"
+            except Exception: pass
             cols[i%4].metric(label,text)
+        try:
+            for _ttl, _key in (("Annual (Profit & Loss, Rs Cr)","annual"),("Quarterly results (Rs Cr)","quarterly"),("Shareholding pattern","holding")):
+                if f.get(_key):
+                    st.markdown(f"**{_ttl}**"); st.dataframe(pd.DataFrame(f[_key]), hide_index=True, width="stretch")
+            _pc = st.columns(2)
+            if f.get("pros"): _pc[0].markdown("**✅ Strong points**\n\n" + "\n".join(f"- {x}" for x in f["pros"]))
+            if f.get("cons"): _pc[1].markdown("**⚠️ Weak points**\n\n" + "\n".join(f"- {x}" for x in f["cons"]))
+        except Exception:
+            logger.warning("extra fundamentals tables failed", exc_info=False)
 
 def _render_index_fundamentals_cards(nf):
     """Renders the NIFTY 50 equal-constituent aggregate fundamentals snapshot

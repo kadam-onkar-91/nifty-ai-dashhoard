@@ -31,9 +31,10 @@ except Exception:
 
 logger = logging.getLogger(__name__)
 
+DATA_V = 2                              # v70: entries without this tag lack the extra fields -> refreshed once
 FRESH_S = 12 * 3600
 STALE_OK_S = 14 * 24 * 3600
-_DISK = os.path.join(tempfile.gettempdir(), "fundamentals_hub_cache_v1.json")
+_DISK = os.path.join(tempfile.gettempdir(), "fundamentals_hub_cache_v2.json")
 _LOCK = threading.Lock()
 _MEM = {}                                # SYMBOL -> {"ts": float, "data": dict}
 _DISK_LOADED = {"done": False}
@@ -149,13 +150,100 @@ def parse_screener(html):
     h1 = re.search(r"<h1[^>]*>(.*?)</h1>", html, flags=re.S)
     if h1:
         out["longName"] = _clean(h1.group(1)) or None
-    sec = re.search(r'<a[^>]*href="/market/[^"]*"[^>]*title="Sector"[^>]*>(.*?)</a>', html, flags=re.S)
-    if sec:
-        out["sector"] = _clean(sec.group(1)) or None
-    ind = re.search(r'<a[^>]*href="/market/[^"]*"[^>]*title="Industry"[^>]*>(.*?)</a>', html, flags=re.S)
-    if ind:
-        out["industry"] = _clean(ind.group(1)) or None
+    # sector / industry links: <a href="/market/IN07/" title="Sector">..</a> (attribute order / "Broad Sector" vary) -> read every /market/ link
+    links = {}
+    for attrs, txt in re.findall(r'<a\s([^>]*)>(.*?)</a>', html, flags=re.S):
+        if "/market/" not in attrs:
+            continue
+        t = re.search(r'title="([^"]*)"', attrs)
+        if t and _clean(txt):
+            links.setdefault(t.group(1).strip().lower(), _clean(txt))
+    out["sector"] = links.get("sector") or links.get("broad sector") or None
+    out["industry"] = links.get("industry") or links.get("basic industry") or None
+    try:
+        _extras(html, ratios, out)
+    except Exception:
+        logger.exception("screener extras failed (ignored)")
     return out
+
+
+def _section(html, sid):
+    m = re.search(r'<section[^>]*id="' + re.escape(sid) + r'".*?</section>', html, flags=re.S)
+    return m.group(0) if m else ""
+
+
+def _label(txt):
+    return re.sub(r"\s+", " ", _clean(txt).replace("\xa0", " ").replace("+", "").replace("-", " ")).strip().lower()
+
+
+def _table(section):
+    """screener data table -> (periods, {label: [floats|None]}).  Blank / non-numeric cells stay None."""
+    periods, rows = [], {}
+    for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", section, flags=re.S):
+        heads = re.findall(r"<th[^>]*>(.*?)</th>", tr, flags=re.S)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)
+        if heads and not cells:
+            periods = [_clean(h) for h in heads][1:] or periods
+        elif cells:
+            vals = [_num(_clean(c)) if _clean(c) else None for c in cells[1:]]
+            rows.setdefault(_label(cells[0]), vals)
+    return periods, rows
+
+
+def _last(vals):
+    for v in reversed(vals or []):
+        if v is not None:
+            return v
+    return None
+
+
+def _tail_rows(periods, rows, labels, n):
+    """last n periods as a list of dicts (newest last) for st.dataframe."""
+    out = []
+    cols = len(periods)
+    for i in range(max(0, cols - n), cols):
+        d = {"Period": periods[i]}
+        for lab, shown in labels:
+            v = rows.get(lab)
+            d[shown] = v[i] if v and i < len(v) else None
+        out.append(d)
+    return out
+
+
+def _extras(html, ratios, out):
+    out["roce"] = (_num(ratios.get("roce")) / 100.0) if _num(ratios.get("roce")) is not None else None
+    out["bookValue"], out["faceValue"], out["currentPrice"] = _num(ratios.get("book value")), _num(ratios.get("face value")), _num(ratios.get("current price"))
+    hl = re.findall(r"-?\d[\d,]*\.?\d*", _html.unescape(ratios.get("high / low", "")).replace("\u20b9", " "))
+    if len(hl) >= 2:
+        out["high52"], out["low52"] = float(hl[0].replace(",", "")), float(hl[1].replace(",", ""))
+    pl_p, pl = _table(_section(html, "profit-loss"))
+    bs_p, bs = _table(_section(html, "balance-sheet"))
+    q_p, q = _table(_section(html, "quarters"))
+    sh_p, sh = _table(_section(html, "shareholding"))
+    sales, net, opm = _last(pl.get("sales")), _last(pl.get("net profit")), _last(pl.get("opm %"))
+    if sales and net is not None:
+        out["profitMargins"] = round(net / sales, 4)
+    if opm is not None:
+        out["operatingMargins"] = round(opm / 100.0, 4)
+    out["eps"] = _last(pl.get("eps in rs"))
+    interest, op = _last(pl.get("interest")), _last(pl.get("operating profit"))
+    if interest and interest > 0 and op is not None:
+        out["interestCoverage"] = round(op / interest, 2)
+    eq, res, bor = _last(bs.get("equity capital")), _last(bs.get("reserves")), _last(bs.get("borrowings"))
+    if eq is not None and res is not None and bor is not None and (eq + res) > 0:
+        out["debtToEquity"] = round(100.0 * bor / (eq + res), 1)          # Yahoo-style: percent (60 = 0.6x)
+    for lab, key in (("promoters", "promoterHolding"), ("fiis", "fiiHolding"), ("diis", "diiHolding"), ("public", "publicHolding")):
+        out[key] = _last(sh.get(lab))
+    out["annual"] = _tail_rows(pl_p, pl, [("sales", "Sales"), ("operating profit", "Operating Profit"), ("opm %", "OPM %"), ("net profit", "Net Profit"), ("eps in rs", "EPS")], 6)
+    out["quarterly"] = _tail_rows(q_p, q, [("sales", "Sales"), ("operating profit", "Operating Profit"), ("opm %", "OPM %"), ("net profit", "Net Profit"), ("eps in rs", "EPS")], 6)
+    out["holding"] = _tail_rows(sh_p, sh, [("promoters", "Promoters %"), ("fiis", "FIIs %"), ("diis", "DIIs %"), ("public", "Public %")], 5)
+    for cls, key in (("pros", "pros"), ("cons", "cons")):
+        m = re.search(r'<div[^>]*class="' + cls + r'"[^>]*>(.*?)</div>', html, flags=re.S)
+        if m:
+            out[key] = [_clean(x) for x in re.findall(r"<li[^>]*>(.*?)</li>", m.group(1), flags=re.S) if _clean(x)][:6]
+    for k in ("annual", "quarterly", "holding"):
+        if not any(any(v is not None for kk, v in r.items() if kk != "Period") for r in out.get(k) or []):
+            out.pop(k, None)
 
 
 def _from_screener(sym):
@@ -218,17 +306,18 @@ def cached(sym):
     return e["data"], time.time() - e["ts"]
 
 
-def get_info(sym, network=True, max_age=FRESH_S):
+def get_info(sym, network=True, max_age=FRESH_S, need_extras=False):
     """Yahoo-style fundamentals dict for NSE symbol `sym` ({} when nothing is known).  Fast path = cache."""
     sym = str(sym).upper().strip()
     if not sym:
         return {}
     data, age = cached(sym)
-    if data is not None and age is not None and age <= max_age:
+    if data is not None and age is not None and age <= max_age and (not need_extras or data.get("_v") == DATA_V):
         return dict(data, _age_s=age)
     if network:
         fresh = _from_yahoo(sym) or _from_screener(sym)
         if fresh:
+            fresh["_v"] = DATA_V
             with _LOCK:
                 _MEM[sym] = {"ts": time.time(), "data": fresh}
                 _save_disk()
