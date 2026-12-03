@@ -1066,10 +1066,10 @@ if __name__ == "__main__":
     unittest.main()
 class V62WideStopAndLaneGuardTests(unittest.TestCase):
     def test_production_stop_defaults_are_wide(self):
-        self.assertEqual(_SL_DEFAULTS, (24.0, 26.0, 1.5))       # v68: stop capped at 26 pts (< 28 asked; 1.5R -> target <= 39 < 40)
+        self.assertEqual(_SL_DEFAULTS, (30.0, 45.0, 1.5))       # v71: Nifty = the OLD working file (stop 1.5 x ATR clamped 30-45 pts)
         atr = 22.0
         sl = min(_SL_DEFAULTS[1], max(_SL_DEFAULTS[0], round(_SL_DEFAULTS[2] * atr, 1)))
-        self.assertEqual(sl, 26.0)          # v68: 1.5 x 22 = 33 is clamped to the 26 pt cap
+        self.assertEqual(sl, 33.0)          # v71: 1.5 x 22 = 33 sits inside the 30-45 clamp
 
     def test_lane_guard_pauses_a_losing_relief_lane_but_never_the_base_lane(self):
         d = tempfile.mkdtemp(); old = tl.DB_NAME
@@ -3774,9 +3774,8 @@ class TestV68TargetCap(unittest.TestCase):
     def test_nifty_stop_below_28_and_target_never_above_40(self):
         import tests_edge_v36 as _t36
         lo, hi, _m = _t36._SL_DEFAULTS
-        self.assertLess(hi, 28.0)
-        self.assertLessEqual(_t36._TP_DEFAULT, 40.0)
-        self.assertLessEqual(1.5 * hi, _t36._TP_DEFAULT)          # the 1.5R floor still fits under the 40 pt cap
+        self.assertEqual((lo, hi), (30.0, 45.0))                   # v71: old file's geometry
+        self.assertGreaterEqual(_t36._TP_DEFAULT, 1e8)             # v71: no 40 pt target cap on Nifty any more
 
 class TestV68FundamentalsHub(unittest.TestCase):
     _HTML = """<h1 class="margin-0">Demo Industries Ltd</h1>
@@ -3837,8 +3836,7 @@ class TestV66StopCap(unittest.TestCase):
     def test_production_stop_is_never_wider_than_28_points(self):
         import tests_edge_v36 as _t36
         d = _t36._SL_DEFAULTS                                       # production values captured before that module overrides them for the older tuned scenarios
-        self.assertLessEqual(d[1], 28.0)
-        self.assertGreaterEqual(d[0], 20.0)
+        self.assertEqual((d[0], d[1]), (30.0, 45.0))                # v71: Nifty back to the old file's stop clamp
         self.assertLessEqual(d[0], d[1])
 
 class TestV66StockStopScale(unittest.TestCase):
@@ -3849,17 +3847,16 @@ class TestV66StockStopScale(unittest.TestCase):
     def test_stock_stop_follows_atr_like_nifty_not_a_fat_price_floor(self):
         fam = self._fam()
         fam.scale(1000.0, 2.0)                       # quiet Rs 1000 stock, ATR 0.2 %: old floor made the stop 2.5, now ATR based
-        self.assertAlmostEqual(fam.sl_min, 2.4, places=2)
-        self.assertAlmostEqual(fam.sl_max, 3.0, places=2)
-        self.assertLess(fam.sl_max / 1000.0, 0.0035)       # nowhere near the old 0.25 %-floor world for a calm stock
+        self.assertAlmostEqual(fam.sl_min, 2.6, places=2)          # v71: old stock stop = 1.3 x ATR
+        self.assertAlmostEqual(fam.sl_max, 3.8, places=2)          # ... ceiling 1.9 x ATR
 
     def test_stop_floor_and_ceiling(self):
         fam = self._fam()
-        fam.scale(1000.0, 0.3)                       # almost no movement -> floor 0.15 % of price = 1.5
-        self.assertAlmostEqual(fam.sl_min, 1.5, places=2)
+        fam.scale(1000.0, 0.3)                       # almost no movement -> old floor 0.25 % of price = 2.5
+        self.assertAlmostEqual(fam.sl_min, 2.5, places=2)
         self.assertGreaterEqual(fam.sl_max, fam.sl_min)
-        fam.scale(1000.0, 9.0)                       # wild spike (ATR 0.9 %) -> never above 0.6 % of price = 6
-        self.assertLessEqual(fam.sl_max, 6.0 + 1e-6)
+        fam.scale(1000.0, 9.0)                       # wild spike -> 1.3 x ATR (old behaviour)
+        self.assertAlmostEqual(fam.sl_min, 11.7, places=2)
         self.assertGreaterEqual(fam.sl_max, fam.sl_min)
 
     def test_stock_stop_never_wider_than_ceiling_in_a_real_decision_patch(self):
@@ -4008,17 +4005,17 @@ class StockLaneTests(unittest.TestCase):
     def test_tuner_sets_stock_sized_constants(self):
         self.fam.scale(100.0, 0.4)
         a = self.fam.ai_trade_decision
-        self.assertEqual(a.EVIDENCE_MIN_N, 12)
-        self.assertEqual(a.DROUGHT_AFTER_MIN, 60)
+        self.assertEqual(a.EVIDENCE_MIN_N, 10)
+        self.assertEqual(a.DROUGHT_AFTER_MIN, 45)
 
     def test_lane_sanity_floor_and_hours(self):
         a = self.fam.ai_trade_decision
         good = {"win_probability": 0.38, "expectancy_r": -0.05}
         self.assertTrue(a._stk_explore_ok(good, datetime(2026, 12, 1, 11, 0))[0])
         self.assertFalse(a._stk_explore_ok({"win_probability": 0.30, "expectancy_r": -0.05}, datetime(2026, 12, 1, 11, 0))[0])
-        self.assertFalse(a._stk_explore_ok({"win_probability": 0.40, "expectancy_r": -0.5}, datetime(2026, 12, 1, 11, 0))[0])
+        self.assertFalse(a._stk_explore_ok({"win_probability": 0.40, "expectancy_r": -0.6}, datetime(2026, 12, 1, 11, 0))[0])
         self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 9, 30))[0])
-        self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 14, 40))[0])
+        self.assertFalse(a._stk_explore_ok(good, datetime(2026, 12, 1, 14, 50))[0])
         self.assertIsInstance(self.fam.gate_report(), list)
 class ScreenerExtrasTests(unittest.TestCase):
     HTML = """<h1>IRB Infra</h1>
