@@ -3954,17 +3954,6 @@ class TestV69StockConsensusData(unittest.TestCase):
         self.assertEqual(rows["Bank fundamentals"]["vote"], 1)
         self.assertEqual(rows["Bank news"]["vote"], 1)
 
-    def test_empty_rss_is_an_error_not_a_cached_unavailable(self):
-        orig = consensus_engine._rss_titles
-        try:
-            consensus_engine._rss_titles = lambda q, limit=10: []
-            with self.assertRaises(RuntimeError):
-                consensus_engine.nifty_news_result()
-            consensus_engine._rss_titles = lambda q, limit=10: ["Nifty surges to record high"] if "Sensex" in q else []
-            self.assertEqual(consensus_engine.nifty_news_result()["label"], "BULLISH")       # 2nd query is the fallback
-        finally:
-            consensus_engine._rss_titles = orig
-
 
 class TestV69SafeIoPeek(unittest.TestCase):
     def test_peek_returns_last_good_value_without_running_anything(self):
@@ -3972,25 +3961,6 @@ class TestV69SafeIoPeek(unittest.TestCase):
         self.assertEqual(safe_io.peek("v69_nothing_here", 5), 5)
         safe_io.guarded("v69_peek_key", lambda: 42, timeout=5)
         self.assertEqual(safe_io.peek("v69_peek_key"), 42)
-
-    def test_gather_outside_runs_in_parallel(self):
-        import time as _t
-        orig = (consensus_engine.fetch_bank_fundamentals, consensus_engine.bank_news_result, consensus_engine.nifty_news_result)
-        try:
-            def slow(v):
-                def f():
-                    _t.sleep(1.0)
-                    return v
-                return f
-            consensus_engine.fetch_bank_fundamentals = slow({"HDFCBANK": {"label": "OK"}})
-            consensus_engine.bank_news_result = slow({"label": "NEUTRAL"})
-            consensus_engine.nifty_news_result = slow({"label": "NEUTRAL"})
-            t0 = _t.time()
-            bf, bn, nn = consensus_engine.gather_outside(safe_io)
-            self.assertLess(_t.time() - t0, 2.2)                   # 3 x 1 s one after the other would be 3 s
-            self.assertEqual(nn, {"label": "NEUTRAL"})
-        finally:
-            consensus_engine.fetch_bank_fundamentals, consensus_engine.bank_news_result, consensus_engine.nifty_news_result = orig
 # @@END tests_v69_fixes
 # @@MODULE tests_v70_stock_lane
 """v70: news sentiment verdict + per-stock learning lane / gate tuner (stock copy only; Nifty untouched)."""
@@ -4086,5 +4056,22 @@ class ScreenerExtrasTests(unittest.TestCase):
         self.assertTrue(d["annual"] and d["holding"])
         self.assertEqual(fh.parse_screener(""), {})
         self.assertIsNone(fh.parse_screener("<html>blocked</html>").get("profitMargins"))
+
+class NiftyEngineFrozenTests(unittest.TestCase):
+    """v70: the Nifty-50 decision engine is the OLD (v68) engine -- these guard the pieces that v69 had touched."""
+
+    def test_nifty_news_queries_are_the_old_single_query(self):
+        import inspect
+        import consensus_engine as mi
+        self.assertIn('_rss_titles("NIFTY 50 NSE India stock market index news", limit=10)', inspect.getsource(mi.fetch_nifty_news))
+        self.assertIn('_rss_titles("Bank Nifty banking stocks India RBI HDFC ICICI SBI", limit=10)', inspect.getsource(mi.fetch_bank_news))
+        self.assertNotIn("_titles_or_raise(", inspect.getsource(mi.fetch_nifty_news))
+
+    def test_sr_lock_logic_is_old_for_index_prices_only(self):
+        import inspect
+        import support_resistance
+        src = inspect.getsource(support_resistance)
+        self.assertIn("if float(live_price) < 5000.0:", src)          # stock-only branch
+        self.assertIn("else 2.0))", src)                              # index keeps the flat 2.0-point buffer
 
 # @@END tests_v70_stock_lane

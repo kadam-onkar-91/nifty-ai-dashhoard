@@ -634,9 +634,8 @@ def _confirmed_level_break(df, level_price, kind, atr):
             recent = float(df['Volume'].tail(3).mean())
             base = float(df['Volume'].tail(8).head(5).mean())
             vol_confirm = base > 0 and recent >= base * 1.20
-        # v69: price-scaled buffer.  The old flat 2.0-point floor was fine for Nifty (~25000) but made a break of a Rs 14 stock's level
-        # impossible to confirm, so a level that price had already traded through stayed locked forever.
-        buffer = max(0.12 * float(atr), 0.0001 * abs(float(level_price)))
+        # v69 (stocks only): price-scaled buffer below Rs 5000 (a flat 2.0 points is impossible for a Rs 14 stock).  Index / Nifty path = the old 2.0 exactly.
+        buffer = max(0.12 * float(atr), (0.0001 * abs(float(level_price)) if abs(float(level_price)) < 5000.0 else 2.0))
         if kind == 'support':
             clear = close < float(level_price) - buffer
             second = prev_close < float(level_price)
@@ -759,36 +758,44 @@ def predict_level_reaction(df, live_price, atr, fvg_list=None, ob_list=None, tre
     # structural level.
     nearest_support = _nearest_level(levels['supports'], live_price, 'below')
     nearest_resistance = _nearest_level(levels['resistances'], live_price, 'above')
-    # v69: a locked level is kept ONLY while price is still on the right side of it.  If live price has already traded through it
-    # (support: price below it / resistance: price above it) the level is broken -> drop the lock and use the real structure.
-    # The broken level then turns into the opposite level (old support -> resistance to retest, old resistance -> support).
-    _cross_tol = max(0.05 * float(atr), 0.00005 * abs(float(live_price)))
-    _flipped_res = _flipped_sup = None
-    if locked_support is not None:
-        _ls = float(locked_support)
-        _broken_s = (float(live_price) < _ls - _cross_tol) or _confirmed_level_break(df, _ls, 'support', atr)
-        if _broken_s:
-            _flipped_res = _ls
-        else:
-            nearest_support = _ls
-    if locked_resistance is not None:
-        _lr = float(locked_resistance)
-        _broken_r = (float(live_price) > _lr + _cross_tol) or _confirmed_level_break(df, _lr, 'resistance', atr)
-        if _broken_r:
-            _flipped_sup = _lr
-        else:
-            nearest_resistance = _lr
-    if _flipped_res is not None and _flipped_res > float(live_price) and (_flipped_res - float(live_price)) <= 3.0 * float(atr):
-        if nearest_resistance is None or _flipped_res < nearest_resistance:
-            nearest_resistance = _flipped_res          # broken support = new resistance (retest)
-    if _flipped_sup is not None and _flipped_sup < float(live_price) and (float(live_price) - _flipped_sup) <= 3.0 * float(atr):
-        if nearest_support is None or _flipped_sup > nearest_support:
-            nearest_support = _flipped_sup             # broken resistance = new support (retest)
-    # sanity: support must be below price and resistance above it -- never a negative "distance"
-    if nearest_support is not None and nearest_support > float(live_price):
-        nearest_support = _nearest_level(levels['supports'], live_price, 'below')
-    if nearest_resistance is not None and nearest_resistance < float(live_price):
-        nearest_resistance = _nearest_level(levels['resistances'], live_price, 'above')
+    if float(live_price) < 5000.0:      # v69 stock-only logic (Nifty / BankNifty / Sensex never enter this branch)
+        # v69: a locked level is kept ONLY while price is still on the right side of it.  If live price has already traded through it
+        # (support: price below it / resistance: price above it) the level is broken -> drop the lock and use the real structure.
+        # The broken level then turns into the opposite level (old support -> resistance to retest, old resistance -> support).
+        _cross_tol = max(0.05 * float(atr), 0.00005 * abs(float(live_price)))
+        _flipped_res = _flipped_sup = None
+        if locked_support is not None:
+            _ls = float(locked_support)
+            _broken_s = (float(live_price) < _ls - _cross_tol) or _confirmed_level_break(df, _ls, 'support', atr)
+            if _broken_s:
+                _flipped_res = _ls
+            else:
+                nearest_support = _ls
+        if locked_resistance is not None:
+            _lr = float(locked_resistance)
+            _broken_r = (float(live_price) > _lr + _cross_tol) or _confirmed_level_break(df, _lr, 'resistance', atr)
+            if _broken_r:
+                _flipped_sup = _lr
+            else:
+                nearest_resistance = _lr
+        if _flipped_res is not None and _flipped_res > float(live_price) and (_flipped_res - float(live_price)) <= 3.0 * float(atr):
+            if nearest_resistance is None or _flipped_res < nearest_resistance:
+                nearest_resistance = _flipped_res          # broken support = new resistance (retest)
+        if _flipped_sup is not None and _flipped_sup < float(live_price) and (float(live_price) - _flipped_sup) <= 3.0 * float(atr):
+            if nearest_support is None or _flipped_sup > nearest_support:
+                nearest_support = _flipped_sup             # broken resistance = new support (retest)
+        # sanity: support must be below price and resistance above it -- never a negative "distance"
+        if nearest_support is not None and nearest_support > float(live_price):
+            nearest_support = _nearest_level(levels['supports'], live_price, 'below')
+        if nearest_resistance is not None and nearest_resistance < float(live_price):
+            nearest_resistance = _nearest_level(levels['resistances'], live_price, 'above')
+    else:                              # exactly the old code
+        if locked_support is not None:
+            if not _confirmed_level_break(df, locked_support, 'support', atr):
+                nearest_support = float(locked_support)
+        if locked_resistance is not None:
+            if not _confirmed_level_break(df, locked_resistance, 'resistance', atr):
+                nearest_resistance = float(locked_resistance)
     out['nearest_support'] = nearest_support
     out['nearest_resistance'] = nearest_resistance
 

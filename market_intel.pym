@@ -1922,11 +1922,11 @@ def _titles_or_raise(*queries):
 
 
 def fetch_bank_news():
-    return _titles_or_raise("Bank Nifty banking stocks India RBI HDFC ICICI SBI", "Bank Nifty today", "Indian banks stocks news")
+    return _rss_titles("Bank Nifty banking stocks India RBI HDFC ICICI SBI", limit=10)
 
 
 def fetch_nifty_news():
-    return _titles_or_raise("NIFTY 50 NSE India stock market index news", "Nifty Sensex today market", "Indian stock market news today")
+    return _rss_titles("NIFTY 50 NSE India stock market index news", limit=10)
 
 
 def bank_news_result():
@@ -2008,13 +2008,9 @@ def fetch_bank_fundamentals():
 def gather_outside(safe_io):
     """Outside data, never blocking the page for long: (bank_fund dict, bank_news dict|None, nifty_news dict|None).
     safe_io.guarded keeps the last good value and finishes slow fetches in the background."""
-    # v69: the three fetches start AT THE SAME TIME (before: 2 s + 3 s + 3 s one after the other = up to 8 s of waiting every refresh), 4 s cap in total.
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        f_fund = ex.submit(safe_io.guarded, "consensus_bank_fund", fetch_bank_fundamentals, timeout=4, ttl=BANK_FUND_TTL, default={})
-        f_bn = ex.submit(safe_io.guarded, "consensus_bank_news", bank_news_result, timeout=4, ttl=300, default=None)
-        f_nn = ex.submit(safe_io.guarded, "consensus_nifty_news", nifty_news_result, timeout=4, ttl=300, default=None)
-        bank_fund, bank_news, nifty_news = f_fund.result(), f_bn.result(), f_nn.result()
+    bank_fund = safe_io.guarded("consensus_bank_fund", fetch_bank_fundamentals, timeout=2, ttl=BANK_FUND_TTL, default={})
+    bank_news = safe_io.guarded("consensus_bank_news", bank_news_result, timeout=3, ttl=300, default=None)
+    nifty_news = safe_io.guarded("consensus_nifty_news", nifty_news_result, timeout=3, ttl=300, default=None)
     return (bank_fund or {}), bank_news, nifty_news
 
 
